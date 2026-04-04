@@ -21,3 +21,4 @@ htmlcov
 .venv/
 lightning_logs/
 ____*
+.vscode/settings.json
