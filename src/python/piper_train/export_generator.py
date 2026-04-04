@@ -37,6 +37,8 @@ def main():
     model = VitsModel.load_from_checkpoint(args.checkpoint, dataset=None)
     model_g = model.model_g
 
+    num_symbols = model_g.n_vocab
+
     # Inference only
     model_g.eval()
 
@@ -45,9 +47,25 @@ def main():
 
     model_g.forward = model_g.infer
 
-    torch.save(model_g, args.output)
+    dummy_input_length = 50
+    sequences = torch.randint(
+        low=0, high=num_symbols, size=(1, dummy_input_length), dtype=torch.long
+    )
+    sequence_lengths = torch.LongTensor([sequences.size(1)])
+    sid = torch.LongTensor([0])
+    dummy_input = (
+        sequences,
+        sequence_lengths,
+        sid,
+        torch.FloatTensor([0.667]),
+        torch.FloatTensor([1.0]),
+        torch.FloatTensor([0.8]),
+    )
 
-    _LOGGER.info("Exported model to %s", args.output)
+    jitted_model = torch.jit.trace(model_g, dummy_input)
+    torch.jit.save(jitted_model, str(args.output))
+
+    _LOGGER.info("Exported TorchScript model to %s", args.output)
 
 
 # -----------------------------------------------------------------------------

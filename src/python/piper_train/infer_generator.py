@@ -14,19 +14,44 @@ from .vits.wavfile import write as write_wav
 _LOGGER = logging.getLogger("piper_train.infer_generator")
 
 
+def load_generator(model_path: str, allow_unsafe: bool = False):
+    """Load a TorchScript generator by default and only allow pickle loading explicitly."""
+    try:
+        return torch.jit.load(model_path, map_location="cpu")
+    except RuntimeError as err:
+        if not allow_unsafe:
+            raise ValueError(
+                "Refusing to load a legacy pickled PyTorch model by default. "
+                "Re-export the generator or pass --unsafe-load-model only for trusted files."
+            ) from err
+
+        _LOGGER.warning(
+            "Loading legacy pickled model from %s. Only do this for trusted files.",
+            model_path,
+        )
+        return torch.load(model_path, map_location="cpu", weights_only=False)
+
+
 def main():
     """Main entry point"""
     logging.basicConfig(level=logging.DEBUG)
     parser = argparse.ArgumentParser(prog="piper_train.infer_generator")
-    parser.add_argument("--model", required=True, help="Path to generator (.pt)")
+    parser.add_argument(
+        "--model", required=True, help="Path to generator (.pt, TorchScript preferred)"
+    )
     parser.add_argument("--output-dir", required=True, help="Path to write WAV files")
     parser.add_argument("--sample-rate", type=int, default=22050)
+    parser.add_argument(
+        "--unsafe-load-model",
+        action="store_true",
+        help="Allow loading legacy pickled models from trusted sources only",
+    )
     args = parser.parse_args()
 
     args.output_dir = Path(args.output_dir)
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
-    model = torch.load(args.model)
+    model = load_generator(args.model, allow_unsafe=args.unsafe_load_model)
 
     # Inference only
     model.eval()
@@ -51,9 +76,9 @@ def main():
                 text,
                 text_lengths,
                 sid,
-                # torch.FloatTensor([0.667]),
-                # torch.FloatTensor([1.0]),
-                # torch.FloatTensor([0.8]),
+                torch.FloatTensor([0.667]),
+                torch.FloatTensor([1.0]),
+                torch.FloatTensor([0.8]),
             )[0]
             .detach()
             .numpy()

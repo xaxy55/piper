@@ -2,6 +2,7 @@ import argparse
 import json
 import logging
 from pathlib import Path
+from typing import Any, Dict
 
 import torch
 from pytorch_lightning import Trainer
@@ -10,6 +11,52 @@ from pytorch_lightning.callbacks import ModelCheckpoint
 from .vits.lightning import VitsModel
 
 _LOGGER = logging.getLogger(__package__)
+
+
+def add_trainer_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add the common trainer arguments used by Piper training."""
+    parser.add_argument(
+        "--accelerator",
+        default="auto",
+        help="PyTorch Lightning accelerator (default: auto)",
+    )
+    parser.add_argument(
+        "--devices",
+        default="auto",
+        help="Trainer devices value, e.g. auto, 1, or 0,1",
+    )
+    parser.add_argument("--strategy", help="Distributed training strategy")
+    parser.add_argument(
+        "--precision",
+        default="32",
+        help="Trainer precision, e.g. 32, 16-mixed, bf16-mixed",
+    )
+    parser.add_argument(
+        "--max-epochs",
+        type=int,
+        default=1000,
+        help="Maximum training epochs (default: 1000)",
+    )
+    parser.add_argument(
+        "--default-root-dir",
+        help="Default output/checkpoint directory for training runs",
+    )
+    parser.add_argument(
+        "--resume-from-checkpoint",
+        help="Resume training from a checkpoint path",
+    )
+    parser.add_argument(
+        "--gradient-clip-val",
+        type=float,
+        default=0.0,
+        help="Gradient clipping value for the trainer",
+    )
+    parser.add_argument(
+        "--log-every-n-steps",
+        type=int,
+        default=50,
+        help="How often to log training metrics",
+    )
 
 
 def main():
@@ -34,7 +81,7 @@ def main():
         "--resume_from_single_speaker_checkpoint",
         help="For multi-speaker models only. Converts a single-speaker checkpoint to multi-speaker and resumes training",
     )
-    Trainer.add_argparse_args(parser)
+    add_trainer_arguments(parser)
     VitsModel.add_model_specific_args(parser)
     parser.add_argument("--seed", type=int, default=1234)
     args = parser.parse_args()
@@ -57,12 +104,27 @@ def main():
         num_speakers = int(config["num_speakers"])
         sample_rate = int(config["audio"]["sample_rate"])
 
-    trainer = Trainer.from_argparse_args(args)
+    trainer_kwargs: Dict[str, Any] = {
+        "accelerator": args.accelerator,
+        "devices": int(args.devices) if str(args.devices).isdigit() else args.devices,
+        "precision": args.precision,
+        "max_epochs": args.max_epochs,
+        "default_root_dir": args.default_root_dir,
+        "gradient_clip_val": args.gradient_clip_val,
+        "log_every_n_steps": args.log_every_n_steps,
+    }
+    if args.strategy:
+        trainer_kwargs["strategy"] = args.strategy
+
     if args.checkpoint_epochs is not None:
-        trainer.callbacks = [ModelCheckpoint(every_n_epochs=args.checkpoint_epochs)]
+        trainer_kwargs["callbacks"] = [
+            ModelCheckpoint(every_n_epochs=args.checkpoint_epochs)
+        ]
         _LOGGER.debug(
             "Checkpoints will be saved every %s epoch(s)", args.checkpoint_epochs
         )
+
+    trainer = Trainer(**trainer_kwargs)
 
     dict_args = vars(args)
     if args.quality == "x-low":
@@ -121,7 +183,11 @@ def main():
             "Successfully converted single-speaker checkpoint to multi-speaker"
         )
 
-    trainer.fit(model)
+    fit_kwargs: Dict[str, Any] = {}
+    if args.resume_from_checkpoint:
+        fit_kwargs["ckpt_path"] = args.resume_from_checkpoint
+
+    trainer.fit(model, **fit_kwargs)
 
 
 def load_state_dict(model, saved_state_dict):

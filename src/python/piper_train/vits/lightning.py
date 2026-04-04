@@ -77,6 +77,7 @@ class VitsModel(pl.LightningModule):
     ):
         super().__init__()
         self.save_hyperparameters()
+        self.automatic_optimization = False
 
         if (self.hparams.num_speakers > 1) and (self.hparams.gin_channels <= 0):
             # Default gin_channels for multi-speaker model
@@ -186,12 +187,34 @@ class VitsModel(pl.LightningModule):
             batch_size=self.hparams.batch_size,
         )
 
-    def training_step(self, batch: Batch, batch_idx: int, optimizer_idx: int):
-        if optimizer_idx == 0:
-            return self.training_step_g(batch)
+    def training_step(self, batch: Batch, batch_idx: int):
+        optimizer_g, optimizer_d = self.optimizers()
 
-        if optimizer_idx == 1:
-            return self.training_step_d(batch)
+        optimizer_g.zero_grad()
+        loss_g = self.training_step_g(batch)
+        self.manual_backward(loss_g)
+        if (self.hparams.grad_clip is not None) and (self.hparams.grad_clip > 0):
+            self.clip_gradients(
+                optimizer_g,
+                gradient_clip_val=self.hparams.grad_clip,
+                gradient_clip_algorithm="norm",
+            )
+        optimizer_g.step()
+
+        optimizer_d.zero_grad()
+        loss_d = self.training_step_d(batch)
+        self.manual_backward(loss_d)
+        if (self.hparams.grad_clip is not None) and (self.hparams.grad_clip > 0):
+            self.clip_gradients(
+                optimizer_d,
+                gradient_clip_val=self.hparams.grad_clip,
+                gradient_clip_algorithm="norm",
+            )
+        optimizer_d.step()
+
+        total_loss = loss_g + loss_d
+        self.log("loss_total", total_loss)
+        return total_loss
 
     def training_step_g(self, batch: Batch):
         x, x_lengths, y, _, spec, spec_lengths, speaker_ids = (
@@ -279,6 +302,14 @@ class VitsModel(pl.LightningModule):
 
             return loss_disc_all
 
+    def on_train_epoch_end(self):
+        schedulers = self.lr_schedulers()
+        if not isinstance(schedulers, list):
+            schedulers = [schedulers]
+
+        for scheduler in schedulers:
+            scheduler.step()
+
     def validation_step(self, batch: Batch, batch_idx: int):
         val_loss = self.training_step_g(batch) + self.training_step_d(batch)
         self.log("val_loss", val_loss)
@@ -329,7 +360,10 @@ class VitsModel(pl.LightningModule):
             ),
         ]
 
-        return optimizers, schedulers
+        return optimizers, [
+            {"scheduler": schedulers[0], "interval": "epoch"},
+            {"scheduler": schedulers[1], "interval": "epoch"},
+        ]
 
     @staticmethod
     def add_model_specific_args(parent_parser):
