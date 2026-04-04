@@ -6,12 +6,15 @@ import wave
 from pathlib import Path
 from typing import Any, Dict
 
-from flask import Flask, request
+from flask import Flask, Response, request
+from werkzeug.exceptions import BadRequest, HTTPException, RequestEntityTooLarge
 
 from . import PiperVoice
 from .download import ensure_voice_exists, find_voice, get_voices
 
 _LOGGER = logging.getLogger()
+DEFAULT_MAX_REQUEST_BYTES = 32 * 1024
+DEFAULT_MAX_TEXT_LENGTH = 2_000
 
 
 def main() -> None:
@@ -41,6 +44,18 @@ def main() -> None:
         type=float,
         default=0.0,
         help="Seconds of silence after each sentence",
+    )
+    parser.add_argument(
+        "--max-request-bytes",
+        type=int,
+        default=DEFAULT_MAX_REQUEST_BYTES,
+        help="Reject HTTP request bodies larger than this many bytes (default: 32768)",
+    )
+    parser.add_argument(
+        "--max-text-length",
+        type=int,
+        default=DEFAULT_MAX_TEXT_LENGTH,
+        help="Reject text longer than this many characters (default: 2000)",
     )
     #
     parser.add_argument(
@@ -101,26 +116,51 @@ def main() -> None:
 
     # Create web server
     app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = max(1, args.max_request_bytes)
+
+    @app.errorhandler(HTTPException)
+    def handle_http_error(err: HTTPException):
+        return Response(err.description, status=err.code, mimetype="text/plain")
+
+    @app.errorhandler(Exception)
+    def handle_unexpected_error(err: Exception):
+        _LOGGER.exception("Synthesis request failed: %s", err)
+        return Response("Synthesis failed", status=500, mimetype="text/plain")
 
     @app.route("/", methods=["GET", "POST"])
-    def app_synthesize() -> bytes:
+    def app_synthesize() -> Response:
         if request.method == "POST":
-            text = request.data.decode("utf-8")
+            try:
+                text = request.get_data(cache=False, as_text=False).decode(
+                    "utf-8", errors="strict"
+                )
+            except UnicodeDecodeError as err:
+                raise BadRequest("Request body must be valid UTF-8 text") from err
         else:
             text = request.args.get("text", "")
 
         text = text.strip()
         if not text:
-            raise ValueError("No text provided")
+            raise BadRequest("No text provided")
+
+        if len(text) > args.max_text_length:
+            raise RequestEntityTooLarge(
+                f"Text exceeds max length of {args.max_text_length} characters"
+            )
 
         _LOGGER.debug("Synthesizing text: %s", text)
         with io.BytesIO() as wav_io:
             with wave.open(wav_io, "wb") as wav_file:
                 voice.synthesize(text, wav_file, **synthesize_args)
 
-            return wav_io.getvalue()
+            return Response(wav_io.getvalue(), mimetype="audio/wav")
 
-    app.run(host=args.host, port=args.port)
+    if args.host not in {"127.0.0.1", "localhost"}:
+        _LOGGER.warning(
+            "The built-in HTTP server has no authentication; expose it only on trusted networks."
+        )
+
+    app.run(host=args.host, port=args.port, debug=False)
 
 
 if __name__ == "__main__":

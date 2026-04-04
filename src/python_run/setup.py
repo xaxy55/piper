@@ -21,7 +21,7 @@ setup(
     name="piper-tts",
     version="1.2.0",
     description="A fast, local neural text to speech system that sounds great and is optimized for the Raspberry Pi 4.",
-    url="http://github.com/rhasspy/piper",
+    url="https://github.com/rhasspy/piper",
     author="Michael Hansen",
     author_email="mike@rhasspy.org",
     license="MIT",
@@ -33,7 +33,10 @@ setup(
         ]
     },
     install_requires=requirements,
-    extras_require={"gpu": ["onnxruntime-gpu>=1.11.0,<2"], "http": ["flask>=3,<4"]},
+    extras_require={
+        "gpu": ["onnxruntime-gpu>=1.17.3,<2"],
+        "http": ["flask>=3.1.0,<4"],
+    },
     classifiers=[
         "Development Status :: 3 - Alpha",
         "Intended Audience :: Developers",

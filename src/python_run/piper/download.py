@@ -2,8 +2,10 @@
 import json
 import logging
 import shutil
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Dict, Iterable, Set, Tuple, Union
+from urllib.parse import urlparse
 from urllib.request import urlopen
 
 from .file_hash import get_file_hash
@@ -13,6 +15,8 @@ URL_FORMAT = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/{file}"
 _DIR = Path(__file__).parent
 _LOGGER = logging.getLogger(__name__)
 
+_ALLOWED_VOICE_HOSTS = {"huggingface.co"}
+_DOWNLOAD_TIMEOUT_SEC = 30
 _SKIP_FILES = {"MODEL_CARD"}
 
 
@@ -20,18 +24,47 @@ class VoiceNotFoundError(Exception):
     pass
 
 
+def _open_voice_url(url: str):
+    parsed_url = urlparse(url)
+    if (parsed_url.scheme != "https") or (
+        parsed_url.netloc not in _ALLOWED_VOICE_HOSTS
+    ):
+        raise ValueError(f"Refusing to open untrusted URL: {url}")
+
+    response = urlopen(url, timeout=_DOWNLOAD_TIMEOUT_SEC)
+    status = getattr(response, "status", HTTPStatus.OK)
+    if status != HTTPStatus.OK:
+        response.close()
+        raise OSError(f"Failed to download {url} (status={status})")
+
+    return response
+
+
+def _get_expected_digest(file_info: Dict[str, Any]) -> Tuple[str, str]:
+    sha256_digest = file_info.get("sha256_digest")
+    if sha256_digest:
+        return "sha256", sha256_digest
+
+    md5_digest = file_info.get("md5_digest")
+    if md5_digest:
+        return "md5", md5_digest
+
+    raise ValueError("Voice metadata is missing a file digest")
+
+
 def get_voices(
     download_dir: Union[str, Path], update_voices: bool = False
 ) -> Dict[str, Any]:
     """Loads available voices from downloaded or embedded JSON file."""
     download_dir = Path(download_dir)
+    download_dir.mkdir(parents=True, exist_ok=True)
     voices_download = download_dir / "voices.json"
 
     if update_voices:
         # Download latest voices.json
         voices_url = URL_FORMAT.format(file="voices.json")
         _LOGGER.debug("Downloading %s to %s", voices_url, voices_download)
-        with urlopen(voices_url) as response, open(
+        with _open_voice_url(voices_url) as response, open(
             voices_download, "wb"
         ) as download_file:
             shutil.copyfileobj(response, download_file)
@@ -51,7 +84,10 @@ def ensure_voice_exists(
     download_dir: Union[str, Path],
     voices_info: Dict[str, Any],
 ):
-    assert data_dirs, "No data dirs"
+    data_dirs = [Path(data_dir) for data_dir in data_dirs]
+    if not data_dirs:
+        raise ValueError("No data dirs")
+
     if name not in voices_info:
         raise VoiceNotFoundError(name)
 
@@ -60,8 +96,6 @@ def ensure_voice_exists(
     files_to_download: Set[str] = set()
 
     for data_dir in data_dirs:
-        data_dir = Path(data_dir)
-
         # Check sizes/hashes
         for file_path, file_info in voice_files.items():
             if file_path in files_to_download:
@@ -91,11 +125,12 @@ def ensure_voice_exists(
                 files_to_download.add(file_path)
                 continue
 
-            expected_hash = file_info["md5_digest"]
-            actual_hash = get_file_hash(data_file_path)
+            digest_algorithm, expected_hash = _get_expected_digest(file_info)
+            actual_hash = get_file_hash(data_file_path, algorithm=digest_algorithm)
             if expected_hash != actual_hash:
                 _LOGGER.warning(
-                    "Wrong hash (expected=%s, actual=%s) for %s",
+                    "Wrong %s hash (expected=%s, actual=%s) for %s",
+                    digest_algorithm,
                     expected_hash,
                     actual_hash,
                     data_file_path,
@@ -114,12 +149,12 @@ def ensure_voice_exists(
         if file_name in _SKIP_FILES:
             continue
 
-        file_url = URL_FORMAT.format(file=file_path)
+        file_url = URL_FORMAT.format(file=file_path.lstrip("/"))
         download_file_path = download_dir / file_name
         download_file_path.parent.mkdir(parents=True, exist_ok=True)
 
         _LOGGER.debug("Downloading %s to %s", file_url, download_file_path)
-        with urlopen(file_url) as response, open(
+        with _open_voice_url(file_url) as response, open(
             download_file_path, "wb"
         ) as download_file:
             shutil.copyfileobj(response, download_file)
